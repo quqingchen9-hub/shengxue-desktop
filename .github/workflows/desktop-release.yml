@@ -154,6 +154,7 @@ jobs:
         run: |
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\win.p12", [Convert]::FromBase64String($env:WIN_CERT_P12_BASE64))
           "CSC_LINK=$env:RUNNER_TEMP\win.p12" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "WIN_CSC_LINK=$env:RUNNER_TEMP\win.p12" | Out-File -FilePath $env:GITHUB_ENV -Append
           "CSC_KEY_PASSWORD=$env:WIN_CERT_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Build Windows package
         working-directory: packages/desktop-electron

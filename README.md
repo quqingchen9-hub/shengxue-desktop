@@ -23,6 +23,13 @@ macOS release builds use Apple Developer ID signing and notarization. Windows re
 
 It publishes the installers, updater manifests, and blockmaps to a GitHub Release. Manual dispatch also accepts an optional version and can publish the same files to the CDN.
 
+### Triggering a release
+
+- **Actions → Desktop Release → Run workflow**: leave `version` blank to use `packages/desktop-electron/package.json` (currently `2026.10.24`), or enter a version such as `2026.10.25`. Tick `publish_cdn` to upload the artifacts and `latest-v2*.yml` manifests to `cdn.985hub.cn/updates` and refresh the CDN cache after the release is created.
+- **Push a tag**: `git tag v2026.10.25 && git push origin v2026.10.25`. The tag (without the leading `v`) becomes the version; this path only creates the GitHub Release and does not publish to the CDN.
+
+The macOS job builds `arm64` and `x64` separately and merges both installers into one `latest-v2-mac.yml` `files` list, matching the existing update feed layout.
+
 Configure these repository secrets:
 
 | Secret | Purpose |

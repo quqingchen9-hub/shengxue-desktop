@@ -131,7 +131,9 @@ export function commandPlan(target: PackageTarget, options: { notarize: boolean 
     { command: node, args: [tsx, "./scripts/prepare-uv.ts", ...targetArgs] },
     { command: node, args: [pnpm, "run", "build"] },
   ]
-  const builderArgs = ["--config", "electron-builder.config.ts"]
+  // 发布由发布脚本/工作流统一负责（上传到 CDN 并刷新清单）；electron-builder
+  // 只负责打包与生成本地 latest-v2*.yml，CI/tag 下也不允许隐式触发 publish。
+  const builderArgs = ["--config", "electron-builder.config.ts", "--publish", "never"]
   if (target.platform === "darwin") {
     builderArgs.push("--mac")
     // Local Mac builds stay unsigned unless notarization is asked for — CI owns

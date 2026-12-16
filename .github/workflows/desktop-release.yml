@@ -10,7 +10,7 @@ on:
       publish_cdn:
         description: "Publish artifacts to the CDN after the GitHub Release"
         required: false
-        default: false
+        default: true
         type: boolean
   push:
     tags:
@@ -187,7 +187,7 @@ jobs:
 
   publish-cdn:
     needs: [version, build-macos, build-windows]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_cdn == true
+    if: github.event_name == 'push' || inputs.publish_cdn == true
     runs-on: ubuntu-latest
     env:
       BITIFUL_AK: ${{ secrets.BITIFUL_AK }}

@@ -23,7 +23,7 @@ const result = await esbuild.build({
   platform: "browser",
   target: "chrome120",
   external: ["react", "@deepseek-ai/dsh-client-ui-primitives"],
-  minify: false,
+  minify: true,
   sourcemap: false,
   legalComments: "none",
   logLevel: "silent",

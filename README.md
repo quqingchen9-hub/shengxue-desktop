@@ -18,7 +18,7 @@ macOS release builds use Apple Developer ID signing and notarization. Windows re
 
 `.github/workflows/desktop-release.yml` builds:
 
-- macOS `arm64` and `x64` on `macos-14`
+- macOS `arm64` and `x64` on `macos-15`
 - Windows `x64` on `windows-latest`
 
 It publishes the installers, updater manifests, and blockmaps to a GitHub Release. Manual dispatch also accepts an optional version and can publish the same files to the CDN.

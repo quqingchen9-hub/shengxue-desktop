@@ -49,7 +49,7 @@ jobs:
 
   build-macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
       MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}

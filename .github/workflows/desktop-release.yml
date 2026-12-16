@@ -1,0 +1,208 @@
+name: Desktop Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (blank = packages/desktop-electron/package.json)"
+        required: false
+        type: string
+      publish_cdn:
+        description: "Publish artifacts to the CDN after the GitHub Release"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ github.event.inputs.version }}" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="$(node -p "require('./packages/desktop-electron/package.json').version")"
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid version: $VERSION" >&2; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: version
+    runs-on: macos-14
+    env:
+      MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+      MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Set package version
+        shell: bash
+        run: node -e "const fs=require('fs');const p='packages/desktop-electron/package.json';const j=JSON.parse(fs.readFileSync(p));j.version='${{ needs.version.outputs.version }}';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Decide signing mode
+        shell: bash
+        run: |
+          if [[ -n "${MAC_CERT_P12_BASE64:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            echo "NOTARIZE=--notarize" >> "$GITHUB_ENV"
+          else
+            echo "NOTARIZE=" >> "$GITHUB_ENV"
+          fi
+      - name: Import macOS signing certificate
+        if: env.MAC_CERT_P12_BASE64 != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import base64,os; open(os.path.join(os.environ["RUNNER_TEMP"],"mac.p12"),"wb").write(base64.b64decode(os.environ["MAC_CERT_P12_BASE64"]))'
+          echo "CSC_LINK=$RUNNER_TEMP/mac.p12" >> "$GITHUB_ENV"
+          echo "CSC_KEY_PASSWORD=$MAC_CERT_PASSWORD" >> "$GITHUB_ENV"
+      - name: Build macOS arm64
+        working-directory: packages/desktop-electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--platform darwin --arch arm64)
+          [[ -n "${NOTARIZE:-}" ]] && ARGS+=("$NOTARIZE")
+          pnpm exec tsx ./scripts/package.ts "${ARGS[@]}"
+      - name: Save arm64 manifest
+        shell: bash
+        run: cp packages/desktop-electron/dist/latest-v2-mac.yml "$RUNNER_TEMP/latest-v2-mac-arm64.yml"
+      - name: Build macOS x64
+        working-directory: packages/desktop-electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--platform darwin --arch x64)
+          [[ -n "${NOTARIZE:-}" ]] && ARGS+=("$NOTARIZE")
+          pnpm exec tsx ./scripts/package.ts "${ARGS[@]}"
+      - name: Merge macOS manifests
+        working-directory: packages/desktop-electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs=require("fs"), yaml=require("js-yaml");
+            const a=yaml.load(fs.readFileSync(process.env.RUNNER_TEMP+"/latest-v2-mac-arm64.yml","utf8"));
+            const b=yaml.load(fs.readFileSync("dist/latest-v2-mac.yml","utf8"));
+            a.files=[...(a.files||[]),...(b.files||[])];
+            fs.writeFileSync("dist/latest-v2-mac.yml",yaml.dump(a,{lineWidth:-1}));
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          if-no-files-found: error
+          path: |
+            packages/desktop-electron/dist/*.dmg
+            packages/desktop-electron/dist/*.zip
+            packages/desktop-electron/dist/latest-v2-mac.yml
+            packages/desktop-electron/dist/*.blockmap
+
+  build-windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      WIN_CERT_P12_BASE64: ${{ secrets.WIN_CERT_P12_BASE64 }}
+      WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Set package version
+        shell: bash
+        run: node -e "const fs=require('fs');const p='packages/desktop-electron/package.json';const j=JSON.parse(fs.readFileSync(p));j.version='${{ needs.version.outputs.version }}';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Import Windows signing certificate
+        if: env.WIN_CERT_P12_BASE64 != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\win.p12", [Convert]::FromBase64String($env:WIN_CERT_P12_BASE64))
+          "CSC_LINK=$env:RUNNER_TEMP\win.p12" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CSC_KEY_PASSWORD=$env:WIN_CERT_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build Windows package
+        working-directory: packages/desktop-electron
+        shell: bash
+        run: pnpm exec tsx ./scripts/package.ts --platform win32 --arch x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          if-no-files-found: error
+          path: |
+            packages/desktop-electron/dist/*.exe
+            packages/desktop-electron/dist/latest-v2.yml
+            packages/desktop-electron/dist/*.blockmap
+
+  release:
+    needs: [version, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: Desktop ${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: artifacts/**/*
+
+  publish-cdn:
+    needs: [version, build-macos, build-windows]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_cdn == true
+    runs-on: ubuntu-latest
+    env:
+      BITIFUL_AK: ${{ secrets.BITIFUL_AK }}
+      BITIFUL_SK: ${{ secrets.BITIFUL_SK }}
+      BITIFUL_BUCKET: ${{ secrets.BITIFUL_BUCKET }}
+      BITIFUL_TOKEN: ${{ secrets.BITIFUL_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Install AWS CLI
+        run: python3 -m pip install --user awscli
+      - name: Publish to CDN
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          bash scripts/publish-ci-cdn.sh artifacts "${{ needs.version.outputs.version }}"

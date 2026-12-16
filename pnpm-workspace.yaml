@@ -1,0 +1,74 @@
+packages:
+  - packages/desktop-electron
+
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': true
+  '@google/genai': false
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+  koffi: true
+  node-pty: true
+  protobufjs: false
+  sharp: true
+  workerd: false
+
+# DSH's native addon refuses any Electron outside its fingerprint list.
+# node-addon-require-builtin 0.1.10 recognises Electron 44.11.5; keep the
+# exact-pinned transitive copies on that version instead of mixing in 0.1.9.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-jr5w-w6x2-84p9
+
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/*'
+  - pnpm@11.23.0
+
+overrides:
+  '@xmldom/xmldom': 0.8.15
+  compression: 1.8.2
+  esbuild: 0.28.1
+  fast-uri: 3.1.7
+  form-data: 4.0.6
+  http-cache-semantics: 4.3.0
+  ip-address: 10.3.1
+  js-yaml: 4.3.2
+  lodash: 4.18.1
+  nanoid: 3.3.18
+  node-addon-require-builtin: 0.1.10
+  postcss: 8.5.23
+  sharp: 0.35.5
+  svgo: 4.1.0
+  tar: 7.5.21
+  tmp: 0.2.7
+  'undici@>=6.0.0 <6.29.1': 6.29.1
+  'undici@>=7.0.0 <7.30.1': 7.30.1
+  'undici@>=8.0.0 <8.12.2': 8.12.3
+  ws: 8.21.0
+  'zod@>=4.0.0 <4.6.6': 4.6.7
+  # electron-dl@4 是纯 ESM：在 Electron 主进程内 import 'electron' 会解析成 npm 包入口而启动即崩；锁回 CJS 的 3.x
+  electron-dl: 3.5.2
+
+# DSH 锁定在 0.2.1-rc.4，不跟官方同步。需要改 DSH 行为时只在这里加补丁
+# （patches/*.patch，打在官方 npm 包上），不复制整包、不自编译。
+patchedDependencies:
+  'app-builder-lib@26.15.3': patches/app-builder-lib@26.15.3.patch
+  '@deepseek-ai/dsh-client-ui-agent-preset@0.2.1-rc.4': patches/@deepseek-ai__dsh-client-ui-agent-preset@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-client-ui-settings-general@0.2.1-rc.4': patches/@deepseek-ai__dsh-client-ui-settings-general@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-client-ui-sidebar-documentpreview@0.2.1-rc.4': patches/@deepseek-ai__dsh-client-ui-sidebar-documentpreview@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-client-ui-workspace@0.2.1-rc.4': patches/@deepseek-ai__dsh-client-ui-workspace@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-api-workspace-controller@0.2.1-rc.4': patches/@deepseek-ai__dsh-api-workspace-controller@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-client-ui-directory-picker-browse@0.2.1-rc.4': patches/@deepseek-ai__dsh-client-ui-directory-picker-browse@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-llm-pi-ai@0.2.1-rc.4': patches/@deepseek-ai__dsh-llm-pi-ai@0.2.1-rc.4.patch
+  '@deepseek-ai/dsh-mcp-client@0.2.1-rc.4': patches/@deepseek-ai__dsh-mcp-client@0.2.1-rc.4.patch
+
+# Cross-build: also install win32/x64 native optional deps so `package:win`
+# works from this Mac (CI builds Windows on a Windows runner instead).
+supportedArchitectures:
+  os:
+    - darwin
+    - win32
+  cpu:
+    - arm64
+    - x64
+

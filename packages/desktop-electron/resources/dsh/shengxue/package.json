@@ -1,0 +1,23 @@
+{
+  "name": "@shengxue/dsh-shengxue",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "升学助手：升学 SaaS 账号、平台模型凭据、升学业务工具、左下角账号与额度入口",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": { "default": "./lib/index.js" },
+    "./client": { "default": "./lib/client.js" },
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "platform": "web"
+    }
+  }
+}

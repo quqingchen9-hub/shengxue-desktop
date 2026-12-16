@@ -1,0 +1,97 @@
+--- a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
++++ b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
+@@ -45,12 +45,12 @@
+ !macro IS_POWERSHELL_AVAILABLE
+   Var /GLOBAL IsPowerShellAvailable ; 0 = available, 1 = not available
+   # Try running PowerShell with a simple command to check if it's available
+-  nsExec::Exec `"$PowerShellPath" -C "if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"`
++  nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"`
+   Pop $0  # Return code (0 = success, other = error)
+ 
+   ${if} $0 == 0
+     # PowerShell is available, check if it's not blocked by policies
+-    nsExec::Exec `"$PowerShellPath" -C "if ((Get-ExecutionPolicy -Scope Process) -eq 'Restricted') { exit 1 } else { exit 0 }"`
++    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if ((Get-ExecutionPolicy -Scope Process) -eq 'Restricted') { exit 1 } else { exit 0 }"`
+     Pop $0
+   ${endIf}
+ 
+@@ -63,7 +63,7 @@
+ 
+ !macro FIND_PROCESS _FILE _RETURN
+   ${if} $IsPowerShellAvailable == 0
+-    nsExec::Exec `"$PowerShellPath" -C "if ((Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')}).Count -gt 0) { exit 0 } else { exit 1 }"`
++    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if (@(Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')}).Count -gt 0) { exit 0 } else { exit 1 }"`
+     Pop ${_RETURN}
+   ${else}
+     !ifdef INSTALL_MODE_PER_ALL_USERS
+@@ -91,7 +91,7 @@
+   ${endIf}
+ 
+   ${if} $IsPowerShellAvailable == 0
+-    nsExec::Exec `"$PowerShellPath" -C "Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')} | % { Stop-Process -Id $$_.ProcessId $0 }"`
++    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')} | % { Stop-Process -Id $$_.ProcessId $0 }"`
+   ${else}
+     !ifdef INSTALL_MODE_PER_ALL_USERS
+       nsExec::Exec `taskkill /IM "${_FILE}" /FI "PID ne $pid"`
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -32,9 +32,10 @@
+   ${endif}
+   !insertmacro CHECK_APP_RUNNING
+ !else
+-  ${ifNot} ${UAC_IsInnerInstance}
+-    !insertmacro CHECK_APP_RUNNING
+-  ${endif}
++  # The uninstaller invoked below belongs to the previously installed version,
++  # so it cannot carry this build's process-detection fixes. Run the fixed check
++  # in the elevated inner instance too before delegating to that old uninstaller.
++  !insertmacro CHECK_APP_RUNNING
+ !endif
+ 
+ Var /GLOBAL keepShortcuts
+--- a/templates/nsis/common.nsh
++++ b/templates/nsis/common.nsh
+@@ -2,7 +2,7 @@
+ !include WinVer.nsh
+ 
+ BrandingText "${PRODUCT_NAME} ${VERSION}"
+-ShowInstDetails nevershow
++ShowInstDetails show
+ !ifdef BUILD_UNINSTALLER
+   ShowUninstDetails nevershow
+ !endif
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -91,6 +91,21 @@
+ 
+ !macro extractUsing7za FILE
+   Push $OUTDIR
++  # Shengxue: on a clean install nothing in the target is locked, so extract
++  # the package straight into the installation directory. The stock flow
++  # extracts everything to $PLUGINSDIR\7z-out first and then CopyFiles the
++  # whole tree again -- every byte is written twice and scanned twice by the
++  # antivirus. The exe sentinel doubles as the success check: a partial or
++  # failed direct extraction falls through to the stock temp-copy path.
++  ${IfNot} ${FileExists} "$OUTDIR\${APP_EXECUTABLE_FILENAME}"
++  ${AndIfNot} ${FileExists} "$OUTDIR\resources\app\node_modules\shengxue-deps-revision"
++    SetOutPath "$OUTDIR"
++    Nsis7z::Extract "${FILE}"
++    Pop $R0
++    ${If} ${FileExists} "$OUTDIR\${APP_EXECUTABLE_FILENAME}"
++      Goto DoneExtract7za
++    ${EndIf}
++  ${EndIf}
+   CreateDirectory "$PLUGINSDIR\7z-out"
+   ClearErrors
+   SetOutPath "$PLUGINSDIR\7z-out"
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -3,7 +3,7 @@
+ InitPluginsDir
+ 
+ ${IfNot} ${Silent}
+-  SetDetailsPrint none
++  SetDetailsPrint listonly
+ ${endif}
+ 
+ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"

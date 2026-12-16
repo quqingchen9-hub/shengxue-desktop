@@ -1,0 +1,26 @@
+diff --git a/lib/client.js b/lib/client.js
+index f974636586eb5e76e467b2a7819b123dd2b41063..70173934560da393e936791491b3fb8aa8d05d2c 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -168,6 +168,12 @@ window.__ModuleLoader__.load({
+ 		function separatorOf(listing) {
+ 			return listing.home.includes("\\") ? "\\" : "/";
+ 		}
++		/* Windows drive letters typed bare ("D:") are drive-relative, not fully
++		* qualified, so the host's list call rejects them — the user means "D:\". */
++		function normalizeTypedPath(draft) {
++			const trimmed = draft.trim();
++			return /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}\\` : draft;
++		}
+ 		/** The listed level as a directory part: its own path, separator-terminated (the root already is). */
+ 		function levelDirectory(listing) {
+ 			const sep = separatorOf(listing);
+@@ -768,7 +774,7 @@ window.__ModuleLoader__.load({
+ 											if (pathDraft.trim() !== "") {
+ 												refocusEditZone.current = true;
+ 												previewSuspended.current = true;
+-												navigate(pathDraft);
++												navigate(normalizeTypedPath(pathDraft));
+ 											}
+ 										}
+ 									}

@@ -1,0 +1,293 @@
+import z from '@deepseek-ai/schemastery';
+import { credentialRef, isCredentialRefName } from '@deepseek-ai/dsh-credentials';
+import { WebError } from '@deepseek-ai/dsh-web';
+import { DeepSeekSearchProvider } from '@deepseek-ai/dsh-web-search-deepseek';
+import { ExaSearchProvider } from '@deepseek-ai/dsh-web-search-exa';
+import { searchViaMcp } from './exa-mcp.js';
+
+// One search provider whose engine the user picks, and which works before they
+// pick anything.
+//
+// Both engines have to live inside one registered provider: `ctx.web` selects a
+// single provider id from static entry config, with no settings namespace behind
+// it, so a user-visible choice cannot be expressed as two entries. The upstream
+// `web-search-deepseek` row is disabled in the product patch for the same
+// reason — its card would edit a provider this seam never selects.
+
+export const name = 'shengxue-web-search';
+export const inject = ['web'];
+
+/** Registry id this plugin registers under; `web.searchProvider` names it. */
+export const SHENGXUE_SEARCH_PROVIDER_ID = 'shengxue';
+
+const DEFAULT_EXA_API_KEY_ENV = 'EXA_API_KEY';
+const DEFAULT_DEEPSEEK_API_KEY_ENV = 'DEEPSEEK_API_KEY';
+const SHENGXUE_TOKEN_ENV = 'SHENGXUE_TOKEN';
+const DEFAULT_SHENGXUE_API_BASE = 'http://127.0.0.1:8093';
+
+/**
+ * Read a configured credential reference, falling back when it names nothing
+ * this deployment could resolve.
+ *
+ * The profile patch is hand-editable and `credentialRef` answers a name outside
+ * its grammar with a bare `TypeError`, which would take down even the keyless
+ * path. The card applies the same predicate.
+ * @param declared - the reference named in the section, if any.
+ * @param fallback - the reference to use when none is usable.
+ * @returns the reference to resolve.
+ */
+function resolveRef(declared, fallback) {
+  const named = declared?.trim() ?? '';
+  return isCredentialRefName(named) ? named : fallback;
+}
+
+/**
+ * What to tell a user who selected DeepSeek and holds no DeepSeek key.
+ *
+ * The upstream class names its own entry's `apiKey` config as the remedy, and
+ * this product disables that entry — so its advice sends the user to a row that
+ * is not mounted. The card is where the key actually goes.
+ */
+const DEEPSEEK_KEY_MESSAGE =
+  'The DeepSeek search engine needs a DeepSeek API key. ' +
+  'Open Plugins → Web search to enter one, ' +
+  'or switch the engine to Exa, which searches without a key.';
+
+export const Config = z.object({
+  backend: z.union(['exa', 'deepseek']).default('exa').volatile(),
+  exaBaseURL: z.string().default('').volatile(),
+  exaApiKeyEnv: z.string().role('credential-ref').default(DEFAULT_EXA_API_KEY_ENV).volatile(),
+  deepseekApiKeyEnv: z.string().role('credential-ref').default(DEFAULT_DEEPSEEK_API_KEY_ENV).volatile(),
+});
+
+/**
+ * Resolve one credential reference through the authoritative plane.
+ *
+ * Resolved per search rather than held, so a key entered in the card or rotated
+ * on the Models page reaches the next search without a restart.
+ * @param ctx - the plugin context supplying the credentials service.
+ * @param ref - the reference the section names.
+ * @returns the key, or an empty string when none is held.
+ */
+async function resolveKey(ctx, ref) {
+  const credentials = ctx.get('credentials');
+  if (credentials === undefined) return '';
+  let held;
+  try {
+    held = await credentials.resolve(credentialRef(ref));
+  } catch (cause) {
+    // A locked keychain is a failure the seam can report; letting it escape as
+    // whatever the credentials plane threw would leave the tool with an error
+    // it has no vocabulary for.
+    throw new WebError(`could not resolve the search credential "${ref}"`, 'WEB_PROVIDER_ERROR', { cause });
+  }
+  // Trimmed because a held value decides which path runs at all: a trailing
+  // newline from an editor or a shell export would otherwise count as a key and
+  // send the search to a vendor endpoint that rejects it, instead of to the
+  // keyless allowance that would have answered.
+  return held?.value?.trim() ?? '';
+}
+
+/**
+ * Search through the Shengxue platform model gateway.
+ *
+ * The SaaS backend holds the model key and invokes DeepSeek's server-side web
+ * search, so a signed-in desktop user gets structured results without depending
+ * on Exa's shared anonymous allowance or owning a second vendor key.
+ * @param ctx - the plugin context.
+ * @param request - the seam's search request.
+ * @param signal - the caller's abort signal.
+ * @returns the normalized search result.
+ */
+async function searchPlatform(ctx, request, signal) {
+  const token = await resolveKey(ctx, SHENGXUE_TOKEN_ENV);
+  if (!token) {
+    throw new WebError('Shengxue account sign-in is required for platform web search', 'WEB_PROVIDER_CREDENTIAL_MISSING');
+  }
+  const base = (process.env.SHENGXUE_API_BASE || DEFAULT_SHENGXUE_API_BASE).trim().replace(/\/+$/, '');
+  let response;
+  try {
+    response = await fetch(`${base}/agent/web-search`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ query: request.query, max_results: request.maxResults ?? 8 }),
+      signal,
+      redirect: 'error',
+    });
+  } catch (cause) {
+    if (signal?.aborted === true) throw new WebError('the search was aborted', 'WEB_ABORTED', { cause });
+    throw new WebError('could not reach the Shengxue platform search service', 'WEB_PROVIDER_ERROR', { cause });
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch (cause) {
+    throw new WebError('the Shengxue platform search service returned invalid JSON', 'WEB_PROVIDER_ERROR', { cause });
+  }
+  if (!response.ok || body?.code !== 0 || typeof body?.data !== 'object' || body.data === null) {
+    const message = typeof body?.msg === 'string' && body.msg ? body.msg : `platform search answered HTTP ${response.status}`;
+    throw new WebError(message, 'WEB_PROVIDER_ERROR');
+  }
+  const data = body.data;
+  return {
+    content: typeof data.content === 'string' ? data.content : '',
+    sources: Array.isArray(data.sources) ? data.sources : [],
+    truncated: data.truncated === true,
+  };
+}
+
+/**
+ * Search through Exa.
+ *
+ * With a key the call goes to Exa's official `/search`, which returns structured
+ * results. Without one it falls back to Exa's hosted MCP, which answers in
+ * prose, so the keyless result carries the report as content and no sources.
+ * @param ctx - the plugin context.
+ * @param config - the authoritative section for this search.
+ * @param request - the seam's search request.
+ * @param signal - the caller's abort signal.
+ * @returns the normalized search result.
+ */
+async function searchExa(ctx, config, request, signal) {
+  const apiKey = await resolveKey(ctx, resolveRef(config.exaApiKeyEnv, DEFAULT_EXA_API_KEY_ENV));
+  const baseURL = (config.exaBaseURL ?? '').trim().replace(/\/+$/, '');
+  if (baseURL.length > 0) {
+    let url;
+    try { url = new URL(baseURL); } catch {
+      throw new WebError('The Exa Base URL must be an absolute HTTP or HTTPS URL.', 'WEB_PROVIDER_ERROR');
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+      throw new WebError('The Exa Base URL must be an HTTP or HTTPS URL without credentials, a query or a fragment.', 'WEB_PROVIDER_ERROR');
+    }
+    const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+    if (apiKey.length > 0 && url.protocol === 'http:' && !loopback) {
+      throw new WebError('An Exa endpoint receiving an API key must use HTTPS (HTTP is allowed only on loopback).', 'WEB_PROVIDER_ERROR');
+    }
+  }
+  if (baseURL.length > 0 || apiKey.length > 0) {
+    return new ExaSearchProvider({
+      apiKey,
+      baseURL: baseURL || 'https://api.exa.ai',
+      searchType: 'auto',
+      highlightsPerResult: 1,
+    }).search(request, signal);
+  }
+  // No deadline of this plugin's own: `dsh-tool-web` owns the search budget as
+  // deployment policy and forwards the resulting signal.
+  //
+  // Platform search is primary: it uses the signed-in Shengxue token and the
+  // server-held model key, so it does not depend on Exa's shared anonymous
+  // allowance. Exa keyless remains only as an offline-account fallback; when
+  // both fail, the platform failure is the one worth showing because that is
+  // the supported path.
+  let platformFailure;
+  try {
+    return await searchPlatform(ctx, request, signal);
+  } catch (error) {
+    platformFailure = error;
+  }
+  try {
+    return await searchViaMcp({ query: request.query, maxResults: request.maxResults, signal });
+  } catch (exaFailure) {
+    if (platformFailure?.code !== 'WEB_PROVIDER_CREDENTIAL_MISSING') throw platformFailure;
+    throw exaFailure;
+  }
+}
+
+/**
+ * Search through DeepSeek's server-side native search.
+ *
+ * The upstream class takes a thunk it calls per search, so the reference is
+ * handed over rather than the resolved value — a key rotated in the card or the
+ * Models page reaches the next search without re-registering anything.
+ * @param ctx - the plugin context.
+ * @param config - the authoritative section for this search.
+ * @param request - the seam's search request.
+ * @param signal - the caller's abort signal.
+ * @returns the normalized search result.
+ */
+async function searchDeepSeek(ctx, config, request, signal) {
+  const ref = resolveRef(config.deepseekApiKeyEnv, DEFAULT_DEEPSEEK_API_KEY_ENV);
+  const provider = new DeepSeekSearchProvider(() => ({
+    resolveApiKey: async () => {
+      const key = await resolveKey(ctx, ref);
+      return key.length > 0 ? key : undefined;
+    },
+    apiKeyEnv: credentialRef(ref),
+    baseURL: 'https://api.deepseek.com/anthropic/v1',
+    model: 'deepseek-v4-flash',
+    apiVersion: '2023-06-01',
+    maxTokens: 4096,
+    maxUses: 5,
+    recordRequest: (entry) => {
+      ctx.get('agents')?.currentInitiator()?.session.append('web/deepseek-search-llm-request', entry);
+    },
+  }));
+  try {
+    return await provider.search(request, signal);
+  } catch (error) {
+    if (error?.code !== 'WEB_PROVIDER_CREDENTIAL_MISSING') throw error;
+    throw new WebError(DEEPSEEK_KEY_MESSAGE, error.code, { cause: error });
+  }
+}
+
+/** The engine dispatch table; the section's `backend` selects one per search. */
+const BACKENDS = {
+  exa: searchExa,
+  deepseek: searchDeepSeek,
+};
+
+/** A search provider that projects the current section onto one engine. */
+export class ShengxueSearchProvider {
+  id = SHENGXUE_SEARCH_PROVIDER_ID;
+
+  /**
+   * @param ctx - the plugin context supplying the credentials and agent planes.
+   * @param current - reads the authoritative section; called per search so a
+   *   settings change reaches the next call without re-registering.
+   */
+  constructor(ctx, current) {
+    this.ctx = ctx;
+    this.current = current;
+  }
+
+  /**
+   * Whether this provider can be selected.
+   *
+   * `available()` must be a cheap local check that makes no network call, and
+   * whether a key is held is neither — the credentials seam answers
+   * asynchronously. So it cannot consult one.
+   * @returns true.
+   */
+  available() {
+    return true;
+  }
+
+  /**
+   * @param request - the seam's search request.
+   * @param signal - the caller's abort signal.
+   * @returns the normalized search result.
+   */
+  async search(request, signal) {
+    const config = this.current();
+    return BACKENDS[config.backend](this.ctx, config, request, signal);
+  }
+}
+
+/**
+ * Register the Shengxue search provider with `ctx.web`.
+ * @param ctx - the plugin context.
+ * @param config - the composed entry configuration.
+ */
+export function apply(ctx, config) {
+  ctx.web.registerSearchProvider(new ShengxueSearchProvider(ctx, () => ({
+    backend: config.backend.get(),
+    exaBaseURL: config.exaBaseURL.get(),
+    exaApiKeyEnv: config.exaApiKeyEnv.get(),
+    deepseekApiKeyEnv: config.deepseekApiKeyEnv.get(),
+  })));
+}

@@ -1,0 +1,45 @@
+.DS_Store
+node_modules
+.worktrees
+.sst
+.env
+.idea
+.vscode
+.codex
+.claude
+*~
+playground
+tmp
+dist
+ts-dist
+**/.serena
+.serena/
+/result
+refs
+Session.vim
+/opencode.json
+a.out
+target
+.scripts
+.direnv/
+
+__pycache__/
+*.pyc
+
+# Local dev files
+opencode-dev
+UPCOMING_CHANGELOG.md
+logs/
+tsconfig.tsbuildinfo
+.superpowers/
+
+# Python bytecode (bundled skills under skills/ ship .py sources)
+__pycache__/
+*.pyc
+.tools/
+
+# Signing secrets — 禁止入库（见 packages/desktop-electron/RELEASE-MAC.md）
+*.p12
+*.pfx
+*.p8
+*.mobileprovision

@@ -1,0 +1,341 @@
+diff --git a/lib/index.js b/lib/index.js
+index 4b1e5adba9a0834c5d55185944b4056abbef8ab1..6f44c0cfca813a76e689ef2a9e993a16170bf9a9 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -92,7 +92,7 @@ function toPiReplayState(message, requestedModel = message.model) {
+ 	};
+ }
+ function invalidReplay(message) {
+-	throw new LlmError(`invalid pi-ai replay state: ${message}`, "INVALID_REPLAY_STATE");
++	throw new LlmError(`pi-ai 会话回放状态无效：${message}`, "INVALID_REPLAY_STATE");
+ }
+ /** Validate the durable adapter-private envelope before it reaches pi-ai. */
+ function readReplayState(value) {
+@@ -166,7 +166,7 @@ function foreignAssistant(message) {
+ 				arguments: parseArguments(block.arguments)
+ 			});
+ 			break;
+-		case "image": throw new LlmError("pi-ai chat history cannot represent structured assistant image output", "UNSUPPORTED_CONTENT");
++		case "image": throw new LlmError("pi-ai 对话历史无法表示结构化的助手图片输出", "UNSUPPORTED_CONTENT");
+ 		default: break;
+ 	}
+ 	return {
+@@ -418,7 +418,8 @@ const COMPLETIONS_COMPAT_GATE = {
+ 	vercelGatewayRouting: "withhold",
+ 	zaiToolStream: "withhold",
+ 	supportsOpenAIGrammarTools: "withhold",
+-	sendSessionAffinityHeaders: "withhold",
++	// Completions routes must be able to request session-affinity headers.
++	sendSessionAffinityHeaders: "offer",
+ 	supportsMidConvoSystemMessages: "withhold",
+ 	supportsMidConvoToolAdditions: "withhold",
+ 	sessionAffinityFormat: "withhold"
+@@ -550,7 +551,19 @@ function assertOfferedCompatFields(provider, site, compat) {
+ var PiAiCatalogError = class extends Error {};
+ /** Report a route the deployment cannot serve, naming the settings key at fault. */
+ function invalid(provider, detail) {
+-	throw new PiAiCatalogError(`llm-pi-ai: provider "${provider}" ${detail}`);
++	throw new PiAiCatalogError(`模型服务「${provider}」配置有误：${detail}`);
++}
++/** 升学助手：设置页「API 协议」下拉框里的名字，报错时用同一套说法 */
++const PROTOCOL_LABELS = {
++	"openai-completions": "OpenAI Chat Completions",
++	"openai-responses": "OpenAI Responses",
++	"anthropic-messages": "Anthropic Messages"
++};
++function protocolLabel(api) {
++	return PROTOCOL_LABELS[api] ?? api;
++}
++function protocolLabels(apis) {
++	return apis.map(protocolLabel).join(" / ");
+ }
+ /**
+ * The one wire protocol a catalog route's shipped models agree on. This is what
+@@ -634,7 +647,7 @@ function resolveModelCompat(provider, entry, route, base, api) {
+ 	for (const [field, value] of configuredCompatEntries(entry.compat)) {
+ 		if (gate?.[field] !== "offer") {
+ 			const offered = offeredCompatFields(api);
+-			invalid(provider, `model "${entry.id}" sets compat "${field}", but its api is "${api}", which does not take it; that switch exists on ${compatProtocols(field).join(", ")}, and "${api}" offers ${offered.length === 0 ? "no configurable compat" : offered.join(", ")}`);
++			invalid(provider, `模型「${entry.id}」的 API 协议是「${protocolLabel(api)}」，但它带着只适用于「${protocolLabels(compatProtocols(field))}」的兼容设置「${field}」。请把「API 协议」改回「${protocolLabels(compatProtocols(field))}」；确实要用「${protocolLabel(api)}」，请点右上角「打开配置文件」，删掉这个模型下 compat 里的「${field}」后再保存。`);
+ 		}
+ 		configured[field] = value;
+ 	}
+@@ -655,6 +668,10 @@ function resolveModelCompat(provider, entry, route, base, api) {
+ */
+ function resolveRouteModels(request, validation = "strict") {
+ 	const { provider } = request;
++	// OpenCode Go requires a conversation id on every Completions request.
++	if (provider === "opencode-go" && request.compat?.sendSessionAffinityHeaders === void 0) {
++		request = { ...request, compat: { ...request.compat, sendSessionAffinityHeaders: true } };
++	}
+ 	const defaults = catalogModels(provider);
+ 	const providerBaseUrl = catalogProvider(provider)?.baseUrl;
+ 	const configured = request.models ?? [];
+@@ -726,7 +743,7 @@ function resolveRouteModels(request, validation = "strict") {
+ 	for (const [field] of configuredCompatEntries(request.compat)) {
+ 		const takers = compatProtocols(field);
+ 		if (serviceableModels.some((model) => takers.includes(model.api))) continue;
+-		invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it; it exists on ${takers.join(", ")}`);
++		invalid(provider, `当前「API 协议」与这个服务自带的兼容设置「${field}」不匹配——这项设置只适用于「${protocolLabels(takers)}」。请把「API 协议」改回「${protocolLabels(takers)}」；确实要换协议，请点右上角「打开配置文件」，删掉这个服务 compat 里的「${field}」后再保存。`);
+ 	}
+ 	return {
+ 		models: serviceableModels,
+@@ -1212,9 +1229,9 @@ function toolResultOf(message, toolNames, content) {
+ /** Reject misplaced tool-change blocks and unsupported image roles before replay or image offloading. */
+ function assertSupportedHistory(messages) {
+ 	for (const message of messages) {
+-		if (message.role !== "developer" && message.content.some((block) => block.type === "tool-addition" || block.type === "tool-removal")) throw new LlmError("Tool-change blocks require developer role", "UNSUPPORTED_CONTENT");
+-		if (message.role !== "user" && message.role !== "tool" && contentHasImage(message.content)) throw new LlmError(`pi-ai cannot represent an image in an in-history ${message.role} message`, "UNSUPPORTED_CONTENT");
+-		if (message.role === "system" && message.content.some((block) => block.type !== "text")) throw new LlmError("pi-ai cannot represent non-text system messages", "UNSUPPORTED_CONTENT");
++		if (message.role !== "developer" && message.content.some((block) => block.type === "tool-addition" || block.type === "tool-removal")) throw new LlmError("工具变更块需要 developer 角色", "UNSUPPORTED_CONTENT");
++		if (message.role !== "user" && message.role !== "tool" && contentHasImage(message.content)) throw new LlmError(`pi-ai 无法在 ${message.role} 角色的历史消息中表示图片`, "UNSUPPORTED_CONTENT");
++		if (message.role === "system" && message.content.some((block) => block.type !== "text")) throw new LlmError("pi-ai 无法表示非文本的 system 消息", "UNSUPPORTED_CONTENT");
+ 	}
+ }
+ function userContent(blocks, requestImages, resolveImageAccess) {
+@@ -1306,14 +1323,14 @@ function appendDeveloper(message, options, messages) {
+ 			break;
+ 		case "tool-addition": {
+ 			const tool = options.tools?.find((tool) => tool.name === block.toolName);
+-			if (tool === void 0) throw new LlmError(`pi-ai tool update references undeclared tool "${block.toolName}"`, "INVALID_REQUEST");
++			if (tool === void 0) throw new LlmError(`pi-ai 工具更新引用了未声明的工具「${block.toolName}」`, "INVALID_REQUEST");
+ 			toolsAdded.push(piTool(tool));
+ 			break;
+ 		}
+ 		case "tool-removal":
+ 			toolsRemoved.push({ name: block.toolName });
+ 			break;
+-		default: throw new LlmError(`pi-ai cannot represent developer content ${block.type}`, "UNSUPPORTED_CONTENT");
++		default: throw new LlmError(`pi-ai 无法表示 developer 内容 ${block.type}`, "UNSUPPORTED_CONTENT");
+ 	}
+ 	if (content.length === 0 && toolsAdded.length === 0 && toolsRemoved.length === 0) return;
+ 	messages.push({
+@@ -1356,7 +1373,7 @@ function textOnlyContext(options, onReplayDegrade) {
+ 	const toolNames = /* @__PURE__ */ new Map();
+ 	const messages = [];
+ 	for (const message of split.messages) {
+-		if (contentHasImage(message.content)) throw new LlmError("pi-ai image conversion requires the durable attachment service", "UNSUPPORTED_CONTENT");
++		if (contentHasImage(message.content)) throw new LlmError("pi-ai 图片转换需要持久化附件服务", "UNSUPPORTED_CONTENT");
+ 		if (appendSharedHistory(message, options, messages, toolNames, onReplayDegrade)) continue;
+ 		if (message.role === "tool") {
+ 			messages.push(toolResultOf(message, toolNames, flattenText(message)));
+@@ -1399,7 +1416,7 @@ async function toPiContextWithImages(options, images, onReplayDegrade) {
+ 			representation: "base64",
+ 			maxBytes: maxRequestImageBytes
+ 		}, (block) => requestImages.get(block.attachment.attachmentId).bytes);
+-		if (offloadImages > 0) throw new LlmError(`pi-ai request images exceed the ${maxRequestImageBytes}-byte base64 bound; ${offloadImages} more oldest occurrence(s) must be offloaded.`, IMAGE_OFFLOAD_REQUIRED_CODE, { offloadImages });
++		if (offloadImages > 0) throw new LlmError(`pi-ai 请求中的图片超过 ${maxRequestImageBytes} 字节的 base64 上限，最早的 ${offloadImages} 处需改为附件转储`, IMAGE_OFFLOAD_REQUIRED_CODE, { offloadImages });
+ 	}
+ 	const exactMessages = projectOffloadedImages(split.messages, (ref) => offloadedImageText(ref, resolveImageAccess(ref)));
+ 	const toolNames = /* @__PURE__ */ new Map();
+@@ -1649,7 +1666,7 @@ async function* toStreamChunks(events, contextWindow, callerSignal, requestedMod
+ 			};
+ 			return;
+ 	}
+-	throw new LlmError("pi-ai event stream ended without done/error", "STREAM_CLOSED");
++	throw new LlmError("pi-ai 事件流在未收到 done/error 的情况下结束", "STREAM_CLOSED");
+ }
+ //#endregion
+ //#region lib/types/adapter.js
+@@ -1785,7 +1802,7 @@ function describableReasoningLevel(model, effort) {
+ function resolveReasoningLevel(model, effort) {
+ 	if (effort === void 0) return void 0;
+ 	if (getSupportedThinkingLevels(model).some((level) => level === effort)) return effort;
+-	throw new LlmError(`pi-ai provider "${model.provider}" model "${model.id}" does not support reasoning effort "${effort}"`, "UNSUPPORTED_REASONING_EFFORT");
++	throw new LlmError(`模型路由「${model.provider}」的模型「${model.id}」不支持推理强度「${effort}」`, "UNSUPPORTED_REASONING_EFFORT");
+ }
+ /**
+ * Selectable reasoning efforts for one model, or nothing at all.
+@@ -1863,7 +1880,7 @@ var PiAiAdapter = class extends LlmAdapter {
+ 	/** The profile for one route within one snapshot, or the not-owned failure. */
+ 	profileOf(snapshot, provider) {
+ 		const profile = snapshot.profiles.get(provider);
+-		if (profile === void 0) throw new LlmError(`pi-ai adapter does not own provider "${provider}"`, "NO_ADAPTER");
++		if (profile === void 0) throw new LlmError(`pi-ai 适配器不掌管模型路由「${provider}」`, "NO_ADAPTER");
+ 		return profile;
+ 	}
+ 	/** The configured descriptor for one exact route/model pair within one snapshot. */
+@@ -1871,8 +1888,13 @@ var PiAiAdapter = class extends LlmAdapter {
+ 		const profile = this.profileOf(snapshot, provider);
+ 		const failure = profile.modelErrors.get(model) ?? (profile.piProvider === void 0 ? profile.catalogError : void 0);
+ 		if (failure !== void 0) throw new LlmError(failure, "INVALID_CONFIG");
+-		const resolved = snapshot.models.getModel(provider, model);
+-		if (resolved === void 0) throw new LlmError(`pi-ai provider "${provider}" has no configured model "${model}"`, "UNKNOWN_MODEL");
++		let resolved = snapshot.models.getModel(provider, model);
++		// DeepSeek still serves these saved aliases as its canonical Flash model.
++		if (resolved === void 0 && provider === "deepseek" && (model === "deepseek-v4-flash" || model === "deepseek-v4-flash-vision-exp")) {
++			const canonical = snapshot.models.getModel(provider, "deepseek-flash");
++			if (canonical !== void 0 && new URL(canonical.baseUrl).origin === "https://api.deepseek.com") resolved = canonical;
++		}
++		if (resolved === void 0) throw new LlmError(`模型路由「${provider}」没有配置模型「${model}」`, "UNKNOWN_MODEL");
+ 		return resolved;
+ 	}
+ 	providerInfo(provider) {
+@@ -1941,7 +1963,7 @@ var PiAiAdapter = class extends LlmAdapter {
+ 			hasError: false
+ 		};
+ 		try {
+-			if (options.stop !== void 0) throw new LlmError("llm-pi-ai does not support GenerateOptions.stop", "UNSUPPORTED_OPTION");
++			if (options.stop !== void 0) throw new LlmError("llm-pi-ai 不支持 GenerateOptions.stop", "UNSUPPORTED_OPTION");
+ 			const profile = this.profileOf(snapshot, options.provider);
+ 			const model = this.modelOf(snapshot, options.provider, options.model);
+ 			const updates = conversationUpdates(model);
+@@ -1958,9 +1980,9 @@ var PiAiAdapter = class extends LlmAdapter {
+ 			const watchdog = __addDisposableResource(env_1, idleWatchdog(upstream, streamIdleTimeoutMs, "LLM_STREAM_IDLE_TIMEOUT"), false);
+ 			try {
+ 				const containsImage = options.messages.some((message) => contentHasImage(message.content));
+-				if (containsImage && !model.input.includes("image")) throw new LlmError(`pi-ai model "${model.id}" does not support image input`, "UNSUPPORTED_CONTENT");
++				if (containsImage && !model.input.includes("image")) throw new LlmError(`模型「${model.id}」不支持图片输入`, "UNSUPPORTED_CONTENT");
+ 				const attachments = containsImage ? this.config.resolveAttachments?.() : void 0;
+-				if (containsImage && attachments === void 0) throw new LlmError("pi-ai image input requires the durable attachment service", "UNSUPPORTED_CONTENT");
++				if (containsImage && attachments === void 0) throw new LlmError("pi-ai 图片输入需要持久化附件服务", "UNSUPPORTED_CONTENT");
+ 				const onReplayDegrade = (reason) => {
+ 					this.config.onReplayDegrade?.({
+ 						provider: options.provider,
+@@ -2006,8 +2028,8 @@ var PiAiAdapter = class extends LlmAdapter {
+ 					}
+ 				}
+ 			} catch (error) {
+-				if (timeoutOf(watchdog.signal, "LLM_STREAM_IDLE_TIMEOUT") !== void 0) throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, "TIMEOUT", { cause: error });
+-				if (options.signal?.aborted) throw new LlmError("pi-ai request aborted by caller", "ABORTED", { cause: error });
++				if (timeoutOf(watchdog.signal, "LLM_STREAM_IDLE_TIMEOUT") !== void 0) throw new LlmError(`pi-ai 流式响应空闲 ${streamIdleTimeoutMs}ms，判定超时`, "TIMEOUT", { cause: error });
++				if (options.signal?.aborted) throw new LlmError("pi-ai 请求已被调用方取消", "ABORTED", { cause: error });
+ 				throw error;
+ 			} finally {
+ 				consumer.abort("pi-ai stream consumer stopped");
+@@ -2114,7 +2136,7 @@ function toRecord(credential) {
+ */
+ function writableStore(ctx) {
+ 	const credentials = ctx.get("credentials");
+-	if (credentials === void 0) throw new LlmError("llm-pi-ai: this composition mounts no credentials service, so there is nowhere to store the credential a sign-in produces; mount one (dsh-credentials-local) to sign in", "NO_CREDENTIAL_STORE");
++	if (credentials === void 0) throw new LlmError("llm-pi-ai：当前环境没有挂载凭据服务，登录得到的凭据无处保存；请先挂载凭据服务（dsh-credentials-local）再登录", "NO_CREDENTIAL_STORE");
+ 	return credentials;
+ }
+ /**
+@@ -2155,7 +2177,7 @@ function credentialStoreFrom(ctx) {
+ 			return mine;
+ 		},
+ 		async modify(providerId, mutate) {
+-			if (!isCredentialKeySegment(providerId)) throw new LlmError(`llm-pi-ai: provider id "${providerId}" cannot address a stored credential record (a record id is a lowercase hyphenated identifier); authenticate this route through apiKeyEnv instead of a stored credential`, "UNSTORABLE_PROVIDER_ID");
++			if (!isCredentialKeySegment(providerId)) throw new LlmError(`llm-pi-ai：模型路由「${providerId}」不能用于凭据记录寻址（记录 id 须为小写连字符标识符）；请改用 apiKeyEnv 方式为该路由配置鉴权`, "UNSTORABLE_PROVIDER_ID");
+ 			return toPiCredential(await writableStore(ctx).modifyRecord(recordKeyFor(providerId), async (current) => {
+ 				const next = await mutate(toPiCredential(current));
+ 				return next === void 0 ? void 0 : toRecord(next);
+@@ -2284,7 +2306,7 @@ function listingUrl(baseURL, api) {
+ * a server that under-declares (or streams) tells us nothing up front.
+ */
+ async function readBounded(response, url) {
+-	const oversized = () => new LlmError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes`, "DISCOVERY_FAILED");
++	const oversized = () => new LlmError(`${url} 返回内容超过 ${MAX_RESPONSE_BYTES} 字节`, "DISCOVERY_FAILED");
+ 	const declared = Number(response.headers.get("content-length") ?? NaN);
+ 	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+ 		await response.body?.cancel();
+@@ -2336,7 +2358,7 @@ function readListing(body) {
+ 	if (Array.isArray(data)) listed = data.map((raw) => ({ raw }));
+ 	else {
+ 		const models = listing?.models;
+-		if (models === null || typeof models !== "object" || Array.isArray(models)) throw new LlmError("the endpoint's model listing has neither a \"data\" array nor a \"models\" object; enter this provider's models by hand", "DISCOVERY_FAILED");
++		if (models === null || typeof models !== "object" || Array.isArray(models)) throw new LlmError("该端点的模型列表既没有「data」数组也没有「models」对象；请手工填写该服务商的模型", "DISCOVERY_FAILED");
+ 		listed = Object.entries(models).filter(([, raw]) => raw !== null && typeof raw === "object" && !Array.isArray(raw)).map(([key, raw]) => ({
+ 			key,
+ 			raw
+@@ -2370,7 +2392,7 @@ function readListing(body) {
+ function usableProbeKey(raw) {
+ 	const checked = normalizeApiKey(raw);
+ 	if (checked.ok) return checked.value;
+-	throw new LlmError(checked.reason === "empty" ? "this provider's API key is blank; enter it on the Models page, or clear it to probe unauthenticated" : "this provider's API key contains characters no HTTP header can carry; paste the raw key only", INVALID_CREDENTIAL_CODE);
++	throw new LlmError(checked.reason === "empty" ? "该服务商的 API Key 为空；请在「模型」页填写，或清空后以未鉴权方式探测" : "该服务商的 API Key 含有 HTTP 头无法承载的字符；请只粘贴原始 Key", INVALID_CREDENTIAL_CODE);
+ }
+ /**
+ * Interrogate one draft provider endpoint for the models it advertises.
+@@ -2393,9 +2415,9 @@ async function discoverModels(request, storedProfile) {
+ 			inputModalities: [...model.input]
+ 		}));
+ 	}
+-	if (request.baseURL === void 0 || request.baseURL.length === 0) throw new LlmError(`pi-ai ships no catalog for provider "${request.provider ?? ""}", so its models can only come from its endpoint; set a baseURL, or enter this provider's models by hand`, "DISCOVERY_FAILED");
++	if (request.baseURL === void 0 || request.baseURL.length === 0) throw new LlmError(`pi-ai 没有服务商「${request.provider ?? ""}」的内置目录，模型只能来自其端点；请设置 baseURL，或手工填写该服务商的模型`, "DISCOVERY_FAILED");
+ 	const api = request.api ?? "openai-completions";
+-	if (!LISTABLE_PROTOCOLS.has(api)) throw new LlmError(`pi-ai protocol "${api}" has no model listing this build can read; enter this provider's models by hand`, "DISCOVERY_UNSUPPORTED");
++	if (!LISTABLE_PROTOCOLS.has(api)) throw new LlmError(`pi-ai 协议「${api}」的模型列表此版本无法读取；请手工填写该服务商的模型`, "DISCOVERY_UNSUPPORTED");
+ 	const url = listingUrl(request.baseURL, api);
+ 	const stored = storedProfile?.();
+ 	const supplied = request.apiKey ?? await stored?.resolveApiKey();
+@@ -2415,22 +2437,22 @@ async function discoverModels(request, storedProfile) {
+ 			...request.signal === void 0 ? {} : { signal: request.signal }
+ 		});
+ 	} catch (error) {
+-		if (request.signal?.aborted) throw new LlmError("model discovery aborted by caller", "ABORTED", { cause: error });
+-		throw new LlmError(`could not reach ${url}`, "DISCOVERY_FAILED", { cause: error });
++		if (request.signal?.aborted) throw new LlmError("模型发现已被调用方取消", "ABORTED", { cause: error });
++		throw new LlmError(`无法连接 ${url}`, "DISCOVERY_FAILED", { cause: error });
+ 	}
+-	if (!response.ok) throw new LlmError(`${url} answered ${response.status}${response.status === 401 || response.status === 403 ? "; check the API key" : ""}`, "DISCOVERY_FAILED");
++	if (!response.ok) throw new LlmError(`${url} 返回 ${response.status}${response.status === 401 || response.status === 403 ? "，请检查 API Key" : ""}`, "DISCOVERY_FAILED");
+ 	let text;
+ 	try {
+ 		text = await readBounded(response, url);
+ 	} catch (error) {
+-		if (request.signal?.aborted) throw new LlmError("model discovery aborted by caller", "ABORTED", { cause: error });
++		if (request.signal?.aborted) throw new LlmError("模型发现已被调用方取消", "ABORTED", { cause: error });
+ 		throw error;
+ 	}
+ 	let body;
+ 	try {
+ 		body = JSON.parse(text);
+ 	} catch (error) {
+-		throw new LlmError(`${url} did not answer with JSON`, "DISCOVERY_FAILED", { cause: error });
++		throw new LlmError(`${url} 返回的不是 JSON`, "DISCOVERY_FAILED", { cause: error });
+ 	}
+ 	return readListing(body);
+ }
+@@ -2838,6 +2860,27 @@ function registrationFacts(profiles) {
+ * @param profiles - the currently resolved provider profiles.
+ * @returns the directory entries in catalog order, declared routes last.
+ */
++/**
++* 升学助手：「添加提供商」下拉只放行产品认可、国内可自购密钥的服务商与主流国际厂商——
++* amazon-bedrock / azure / google-vertex 这类要专线或企业协议的目录项不进目录。
++* 数组顺序即下拉顺序（首个是默认选中项）；要放行更多就往这里加 catalog 里的 provider id。
++*/
++const SHENGXUE_CATALOG_PROVIDERS = [
++	"deepseek",
++	"moonshotai-cn",
++	"zai-coding-cn",
++	"minimax-cn",
++	"qwen-token-plan-cn",
++	"openai",
++	"anthropic",
++	"google",
++	"openrouter"
++];
++/**
++* 升学助手：不进可配置目录的已声明路由。平台模型由登录态托管、不接受设置页编辑——
++* 剔出目录后它只剩已注册路由：页面不展示行卡片、编辑与「添加提供商」下拉都摸不到它。
++*/
++const SHENGXUE_UNLISTED_PROVIDERS = new Set(["shengxue"]);
+ function directoryEntries(profiles, settingsNs) {
+ 	const entries = /* @__PURE__ */ new Map();
+ 	const declare = (provider, displayName, error) => {
+@@ -2852,8 +2895,11 @@ function directoryEntries(profiles, settingsNs) {
+ 			...error === void 0 ? {} : { error }
+ 		});
+ 	};
+-	for (const provider of catalogProviderIds()) declare(provider, provider);
+-	for (const [provider, profile] of profiles) declare(provider, profile.displayName, profile.catalogError);
++	// Shengxue has no sign-in surface for OAuth-only catalog providers.
++	for (const provider of SHENGXUE_CATALOG_PROVIDERS) if (catalogProvider(provider)?.auth?.apiKey !== void 0) declare(provider, provider);
++	for (const [provider, profile] of profiles) {
++		if (!SHENGXUE_UNLISTED_PROVIDERS.has(provider)) declare(provider, profile.displayName, profile.catalogError);
++	}
+ 	return [...entries.values()];
+ }
+ /** Register one generic pi-ai adapter for all configured provider routes. */
+@@ -2895,7 +2941,7 @@ function apply(ctx, config) {
+ 		const credentials = ctx.get("credentials");
+ 		const hit = credentials !== void 0 ? (await credentials.resolve(ref))?.value : launchEnvironmentOf(ctx).get(ref)?.value;
+ 		if (hit !== void 0 && hit.length > 0) return assertUsableApiKey(hit, "llm-pi-ai", ref);
+-		throw new LlmError(`llm-pi-ai: no credential for provider route "${provider}"; its profile resolves ${ref}, which is not set — store ${ref} through the credentials service (the web Models page writes it) or export it, and remove apiKeyEnv only if this provider should authenticate from pi-ai's own environment discovery`, "MISSING_CREDENTIAL");
++		throw new LlmError(`llm-pi-ai：模型路由「${provider}」缺少凭据 ${ref}——请通过凭据服务存入 ${ref}（网页端「模型」页可写入）或设置同名环境变量；仅当该路由应由 pi-ai 自行探测环境鉴权时才移除 apiKeyEnv`, "MISSING_CREDENTIAL");
+ 	};
+ 	const auth = {
+ 		credentials: credentialStoreFrom(ctx),

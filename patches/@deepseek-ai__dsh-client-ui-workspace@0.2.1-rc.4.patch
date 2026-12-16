@@ -1,0 +1,66 @@
+diff --git a/lib/client.js b/lib/client.js
+index bf57a02..e416373 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -1066,6 +1066,7 @@ window.__ModuleLoader__.load({
+ 				running: status?.running ?? s.running,
+ 				runningSubagentCount: runningChildCount(list, s.id, statuses),
+ 				completed: status?.completionUnread === true,
++				...s.parentId === void 0 || s.origin === "subagent" ? {} : { parentSessionId: s.parentId },
+ 				pinned: !archived.has(s.id) && pinned.has(s.id),
+ 				archived: archived.has(s.id),
+ 				updatedAt: s.updatedAt,
+@@ -3253,7 +3254,31 @@ window.__ModuleLoader__.load({
+ 							role: "group",
+ 							children: childRows
+ 						}),
+-						sessions.map((node) => {
++						(() => {
++							// 升学助手：分叉会话嵌在父会话下一级；父会话被过滤掉时仍作为顶层显示
++							const visibleIds = new Set(sessions.map((node) => node.id));
++							const forkChildren = new Map();
++							const rootSessions = sessions.filter((node) => {
++								const parent = node.parentSessionId;
++								if (parent === void 0 || !visibleIds.has(parent)) return true;
++								const siblings = forkChildren.get(parent);
++								if (siblings === void 0) forkChildren.set(parent, [node]);
++								else siblings.push(node);
++								return false;
++							});
++							const renderFork = (node) => (0, react_jsx_runtime.jsx)("div", {
++								style: { "--dsh-workspace-indent": `${depth * 12 + 16}px` },
++								children: (0, react_jsx_runtime.jsx)(SessionNodeItem, {
++									node,
++									currentId: current,
++									now,
++									onOpen: open,
++									onRenameRequest: onSessionRenameRequest,
++									renderSlot,
++									t
++								})
++							}, node.id);
++							return rootSessions.map((node) => {
+ 							const sameGroupDrag = drag !== null && drag.accountKey === group.key;
+ 							const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned;
+ 							const normalizeHalf = (half) => node.blank ? "after" : half;
+@@ -3293,7 +3318,7 @@ window.__ModuleLoader__.load({
+ 									sessionDropCommitted.current = false;
+ 								}
+ 							};
+-							return (0, react_jsx_runtime.jsx)(SessionNodeItem, {
++							return (0, react_jsx_runtime.jsxs)(react.Fragment, { children: [(0, react_jsx_runtime.jsx)(SessionNodeItem, {
+ 								node,
+ 								currentId: current,
+ 								now,
+@@ -3305,8 +3330,9 @@ window.__ModuleLoader__.load({
+ 								} : void 0,
+ 								drag: dragProps,
+ 								t
+-							}, node.id);
+-						}),
++							}), (forkChildren.get(node.id) ?? []).map(renderFork)] }, node.id);
++							});
++						})(),
+ 						collapsed.hiddenCount > 0 && (0, react_jsx_runtime.jsx)("button", {
+ 							type: "button",
+ 							className: WorkspaceBrowser_module_css_default.sessionOverflowButton,

@@ -1,0 +1,271 @@
+# Shengxue product defaults: the last bundle layer of the `web` profile, beneath
+# the user's own profile patch. A patch replaces the targeted row's whole config.
+# No `agent-default-model` row and no `llm-pi-ai` providers: the product ships no
+# credential, so anything named here would be a route the user has no key for —
+# and a named route is a registered one, which puts its models in the picker
+# where every one of them fails. What `opencode-go` needs beyond the bundled
+# catalog is in `patches/@deepseek-ai__dsh-llm-pi-ai@*.patch` instead, which
+# gives the route its session-affinity switch once the user adds it.
+# ---- 升学助手 ----------------------------------------------------------------
+# 升学平台模型：走升学 SaaS 后端的 /agent/llm/v1（OpenAI 兼容），后端注入真实模型与密钥并按机构计量。
+# 令牌由升学插件登录后写入凭据库 SHENGXUE_TOKEN；未登录时该路由按 MISSING_CREDENTIAL 失败，
+# 用户也可以在「模型」里自行添加 DeepSeek 官方等服务商。
+- id: llm-pi-ai
+  config:
+    providers:
+      shengxue:
+        displayName: 升学平台模型
+        apiKeyEnv: SHENGXUE_TOKEN
+        api: openai-completions
+        baseURL: !!js (process.env.SHENGXUE_API_BASE || 'http://127.0.0.1:8093') + '/agent/llm/v1'
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: shengxue-platform
+            name: 升学平台模型
+            contextWindow: 128000
+            maxTokens: 8192
+            reasoningEfforts: false
+      # 火山方舟（豆包）：联调用的自备 Key 路由，模型 id 以 Ark「模型」页为准。
+      volcengine:
+        displayName: 火山方舟·豆包
+        apiKeyEnv: ARK_API_KEY
+        api: openai-completions
+        baseURL: https://ark.cn-beijing.volces.com/api/v3
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: true
+          maxTokensField: max_tokens
+          thinkingFormat: openai
+        models:
+          - id: deepseek-v4-1-flash-261017
+            name: DeepSeek V4.1 Flash
+            contextWindow: 1048576
+            maxTokens: 32768
+            reasoningEfforts:
+              off: "none"
+              low: low
+              high: high
+              max: max
+          - id: doubao-seed-2-0-mini-260428
+            name: 豆包 Seed 2.0 Mini
+            contextWindow: 262144
+            maxTokens: 16384
+            reasoningEfforts:
+              minimal: minimal
+              low: low
+              medium: medium
+              high: high
+- id: agent-default-model
+  config:
+    provider: shengxue
+    model: shengxue-platform
+# 升学助手自有品牌：关掉「powered by DeepSeek Harness」开场白；产品身份由
+# shengxue-identity 插件注入（resources/dsh/identity），personaPrefix 覆盖
+# web-app 的 coding-agent 说法。整行替换，includeRuntimeContext 用默认值。
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    personaPrefix: >-
+      你是升学助手，升学志愿填报桌面 AI 助手，由 {{model}} 模型驱动。
+- id: llm-deepseek
+  disabled: true
+# Shengxue offers no DeepSeek account sign-in. The account menu would offer one
+# that leads nowhere; without it the settings launcher falls back to the plain
+# Settings button.
+- id: llm-deepseek-account
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+# 产品版不开放通用插件商店或插件启停 RPC；升学业务插件使用独立入口。
+- id: plugin-manager
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: ui-plugin-manager
+  disabled: true
+- id: ui-settings-plugins
+  disabled: true
+- id: ui-settings-plugin-inventory
+  disabled: true
+# 业务插件启停走应用内「专家插件」页（tenant_admin.agent_plugins 为权威），
+# Product builds omit the optional local recognizer and all voice entry points.
+# Keep these off if an upstream bundle ever starts mounting them by default.
+- id: speech-to-text
+  disabled: true
+- id: speech-to-text-sensevoice
+  disabled: true
+- id: api-speech-to-text
+  disabled: true
+- id: ui-voice-input
+  disabled: true
+# Shengxue Automations already schedule agent runs; a second scheduler gives the
+# agent two overlapping tool sets and the sidebar a second entry.
+- id: schedule
+  disabled: true
+- id: ui-schedule
+  disabled: true
+# 升学助手：规划师用不到原始会话日志 ZIP；`/export` 命令（含命令列表里的 export）和标题栏「下载 Session 日志」
+# 一触发就弹「Session 导出已开始下载」，看起来像上传表格出了问题。整包关掉，命令与菜单项一起消失。
+- id: session-log-download
+  disabled: true
+# Silences the `dsh web:` URL line; `shengxue-web-ready` below reports the same
+# URL to the Electron main process over IPC instead. See
+# resources/dsh/product/lib/web-ready.js for why that line is not an interface.
+#
+# A patch replaces the whole config, so the three keys Shengxue does not choose
+# are restated verbatim from the `web-runtime` row in dsh-web-app's own patch.
+- id: web-runtime
+  config:
+    openBrowser: !!js ctx.webStartup.openBrowser
+    printUrl: false
+    publicUrl: !!js ctx.webStartup.publicUrl
+    surfaceContext: true
+# Every provider dsh-base mounts needs a vendor key, and a search key is a
+# second one to hold beyond the model key the user already had to supply, so
+# most installs hold none and the first search fails. The Shengxue provider
+# answers with Exa's shared anonymous allowance when no key is held.
+#
+# It has to be one provider rather than one per vendor, because the seam looks
+# its provider up per search but takes the id from static entry config here,
+# which is not a live setting. Anything named here is the only backend the
+# product could ever reach, so the choice between engines lives inside the
+# provider — and on the Plugins page item the plugin ships — rather than in
+# this file.
+- id: web
+  config:
+    searchProvider: shengxue
+    fetchProvider: http
+# The Shengxue provider constructs this same DeepSeek backend when the user
+# selects it, and resolves the same `DEEPSEEK_API_KEY` reference the Models page
+# writes — so this row is not a capability, it is a second Plugins page item
+# titled "web search" that edits a provider the seam will never select.
+- id: web-search-deepseek
+  disabled: true
+# Temporary Windows escape hatch for the native picker's out-of-process COM
+# worker: a worker crash is reported only as "exited before reporting a result"
+# and makes the normal workspace-selection path unusable. DSH documents direct
+# composition of the browse host/client pair as the supported way to pin this
+# interaction. Remove this override once Shengxue upgrades to a DSH release whose
+# native Windows picker is fixed and verified on Windows 10.
+- id: directory-picker
+  disabled: !!js process.platform === 'win32'
+# `dsh-web-app` disables the dsh-base `tool-web` outright because the agent
+# presets each mount their own, so re-enabling it here puts `web_fetch` in the
+# global tool layer, which every agent inherits regardless of preset — including
+# `minimal`, which mounts no `tool-web` and so had no web tool at all before.
+# `search` stays off because each preset's own scoped `tool-web` registers
+# `web_search` and shadows this row for that name; a second registration would
+# be dead weight that also drops the preset's 60s search timeout.
+#
+# `dsh-web-fetch-http` (mounted by dsh-base since 0.1.2-alpha.2, so this file
+# only flips the tool on) does defend the destination: it validates one DNS
+# answer set, rejects non-public addresses including NAT64-translated ones,
+# hands that pinned address to the transport so the name cannot resolve again to
+# a private one, refuses credentials in the URL, and does not follow
+# cross-origin redirects.
+#
+# What none of that addresses is the direction the risk actually runs. Page text
+# the model reads is attacker-controlled, and the next fetch URL is the model's
+# to choose, so context can leave in a query string to a perfectly public host.
+# Validating the address cannot see that.
+#
+# Shengxue accepts it rather than mitigating it here, because `bash` already
+# egresses unprompted inside an `(allow default)` sandbox — its approval gate
+# covers only `sandbox_permissions` escalation — so this adds convenience, not a
+# channel. The mitigation belongs in `tools/pre-execute`, which no web tool
+# registers: gate a `web_fetch` whose URL did not come from that turn's own
+# `web_search` results.
+- id: tool-web
+  disabled: false
+  config:
+    search: false
+    fetch: true
+# dsh-base indexes into `:memory:` and never opens it, so the sidebar can only
+# match session titles and workspace names. A durable file is what makes
+# searching what was said possible; `first-search` keeps a user who never
+# searches from opening the database at all.
+#
+# The backfill lands on that first search either way — `openAt` governs only
+# when the file is opened, not when the index is built — and it is all-or-
+# nothing: every session is read and parsed before a single row is written, and
+# the read phase aborts on the sidebar's own signal, which fires on every
+# keystroke past a 250ms debounce. So editing the query mid-flight starts the
+# whole backfill over. It does finish once the typing stops, but on a large
+# history that is seconds of a blocked synchronous SQLite handle. Reconciliation
+# also re-reads its snapshot afterwards, and a session appended to mid-scan
+# changes its revision, so searching while an agent runs can fail outright.
+#
+# The FTS5 table is not contentless, so message text — tool-call arguments and
+# tool results included — lives in this file at rest, where before it lived only
+# in the session log. Same directory, same 0600. What is new is that deleting a
+# session does not clear it: rows go only during the next search's
+# reconciliation, and with no `secure_delete` and no `VACUUM` the freed pages
+# keep the text recoverable.
+- id: session-query-sqlite
+  config:
+    path: !!js dshHomePath('session-query.sqlite')
+    openAt: first-search
+- insert:
+    - id: directory-picker-browse-host
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+      disabled: !!js process.platform !== 'win32'
+    - id: directory-picker-browse-client
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+      disabled: !!js process.platform !== 'win32'
+    - id: shengxue-identity
+      name: '@shengxue/dsh-identity'
+    # 升学助手：升学账号、平台模型凭据、升学业务工具、左下角账号与额度入口
+    - id: shengxue-shengxue
+      name: '@shengxue/dsh-shengxue'
+    # 升学助手侧栏页面：今日、学员、模板
+    - id: shengxue-shengxue-pages
+      name: '@shengxue/dsh-shengxue-pages'
+    - id: shengxue-product
+      name: '@shengxue/dsh-product'
+    # Its own row rather than a line inside shengxue-product: readiness needs
+    # only `connection` and `webServer`, and an entry that also carries other
+    # product work is an entry that work can keep from ever reporting — or, once
+    # its fiber dies with a report still pending, take the whole runtime down
+    # with.
+    - id: shengxue-web-ready
+      name: '@shengxue/dsh-product/web-ready'
+    - id: import-v1
+      # A relative entry name resolves against the directory of this file.
+      name: './import-v1/index.mjs'
+    - id: shengxue-automations
+      name: '@shengxue/dsh-automations'
+    - id: shengxue-web-search
+      name: '@shengxue/dsh-web-search'
+    # Remote MCP servers that need OAuth: the Integrations section, the grant
+    # records and the loopback callback. The mcp-client bridge keeps the
+    # transport and the tool registry; this row only adds what a login needs.
+    - id: shengxue-mcp-oauth
+      name: '@shengxue/dsh-mcp-oauth'
+    # The in-app update UI: settings section, ready toast, sidebar indicator.
+    # Pure presentation over the preload's shengxueUpdater bridge; the updater
+    # state machine stays in the Electron main process.
+    - id: shengxue-updater
+      name: '@shengxue/dsh-updater'
+    # 不带内置 Python，也不挂 DSH 的 Word/PPT/Excel 生成技能（workspace-dependencies、
+    # skill-office）：升学助手没有让 AI 产出 Office 文件的需求，Python 运行时
+    # 占安装包 3k+ 文件。DSH 默认层同名两行在没有 DSH_PRIMARY_RUNTIME 时自行禁用。
+    # office-to-pdf 同理：安装包按 ~180MB 死重排除了 libreoffice-kit（见
+    # electron-builder.config.ts 的 appFiles），不禁用则每次启动都在
+    # 「entries did not activate」里报一条 import 失败噪音。
+    - id: office-to-pdf
+      disabled: true
+    # 升学助手只保留「标准模式」：「创造模式」面向插件开发场景，规划师用不到。
+    - id: preset-cordis
+      disabled: true
+    # 「浏览更多插件 / 创建你的插件」同样面向插件开发，老师用不到。
+    - id: entry-customization
+      disabled: true
+# 不给用户看「轨迹」：会话头只剩「对话」一个视图，DSH 在视图不止一个时才画标签行
+# （dsh-client-ui-conversation ConversationSessionHeader: showTabs = tabs.length > 1），
+# 关掉轨迹插件后标签行整行消失，用户无从切换。
+- id: ui-trajectory
+  disabled: true

@@ -1,0 +1,41 @@
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -612,7 +612,7 @@
+ 				file.path,
+ 				unviewable
+ 			]);
+-			const selected = candidates.find((candidate) => candidate.id === state?.rendererId) ?? candidates[0];
++			const selected = (state?.rendererRevision === navigation.revision ? candidates.find((candidate) => candidate.id === state?.rendererId) : void 0) ?? candidates[0];
+ 			const mode = selected?.loading;
+ 			const contentRendererId = mode === "renderer" ? selected?.id : void 0;
+ 			const current = (state?.mode ?? "text-pages") === mode && state?.contentRendererId === contentRendererId ? state : void 0;
+@@ -886,7 +886,7 @@
+ 								})),
+ 								selectedId: selected.id,
+ 								onSelect: (id) => {
+-									actions.selected(tab.id, id);
++									actions.selected(tab.id, id, navigation.revision);
+ 									setMenuOpen(false);
+ 								},
+ 								onClose: () => {
+@@ -1302,10 +1302,16 @@
+ 					resourceChanged: (d, tabId) => {
+ 						bucket(d, tabId).resourcesDirty = true;
+ 					},
+-					/** @param d - draft. @param tabId - owning tab. @param rendererId - manual choice, or automatic selection. */
+-					selected: (d, tabId, rendererId) => {
+-						if (rendererId === void 0) delete bucket(d, tabId).rendererId;
+-						else bucket(d, tabId).rendererId = rendererId;
++					/** @param d - draft. @param tabId - owning tab. @param rendererId - manual choice, or automatic selection. @param navigationRevision - open revision owning the manual choice. */
++					selected: (d, tabId, rendererId, navigationRevision) => {
++						const state = bucket(d, tabId);
++						if (rendererId === void 0) {
++							delete state.rendererId;
++							delete state.rendererRevision;
++						} else {
++							state.rendererId = rendererId;
++							state.rendererRevision = navigationRevision;
++						}
+ 					},
+ 					/**
+ 					* Mark a page read as in flight.
